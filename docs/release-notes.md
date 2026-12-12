@@ -1,17 +1,17 @@
 ## English
 
-- Windows now opens a settings window from the Start menu. Close or hide it to keep the app in the notification area. Launch it again or double-click the tray icon to reopen settings.
-- Select an MP4 shared across displays or choose one per display. The settings window includes playback controls, a resume-on-launch option and an in-app language selector for English, Japanese and Traditional Chinese.
-- The Windows MSI is unsigned. This release includes the existing macOS v1.4.1 build.
+- Choose a video directly on each Windows display row. A legacy shared video is retained as the starting selection on displays without their own assignment.
+- Playback pauses per display when windows cover its work area. Opening the settings window no longer causes playback to pause by itself.
+- The Windows MSI is unsigned. The release also includes macOS v1.4.1.
 
 ## 日本語
 
-- Windows版をスタートメニューから起動すると、設定画面が開きます。閉じるか格納すると通知領域に残り、スタートメニューからの再起動や通知領域アイコンのダブルクリックで再表示できます。
-- 共通のMP4とディスプレイ別のMP4を設定できます。再生・停止、起動時の再生、日本語・英語・繁體中文の切り替えも設定画面から操作できます。
-- Windows用MSIは未署名です。Mac用DMGは既存のv1.4.1です。
+- Windows版の設定を「ディスプレイ 1」などの行にまとめ、画面ごとに直接MP4を選べるようにしました。個別設定のない画面には旧版の共通動画を引き継ぎます。
+- 各画面の作業領域がウィンドウで覆われた場合、その画面の再生を一時停止します。設定画面を開いただけで一律停止する判定を修正しました。
+- Windows用MSIは未署名です。Mac用DMGはv1.4.1です。
 
 ## 繁體中文
 
-- Windows 版會從開始功能表開啟設定視窗。關閉或隱藏視窗後，程式仍會留在通知區域。再次啟動或按兩下通知區域圖示即可重新開啟設定。
-- 可設定共用 MP4 或為各顯示器選擇不同影片。設定視窗也提供播放、停止、啟動時繼續播放及繁體中文、日文、英文切換。
+- Windows 版可直接在各顯示器的列中選擇 MP4。尚未單獨設定的顯示器會沿用舊版的共用影片。
+- 視窗覆蓋某個顯示器的工作區時，該顯示器會暫停播放。單純開啟設定視窗時，不再一律暫停。
 - Windows MSI 尚未簽署。macOS 版沿用 v1.4.1。

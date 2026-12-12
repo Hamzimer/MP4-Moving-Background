@@ -21,9 +21,25 @@ try {
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $shortcut)) {
         throw 'The application or its Start menu shortcut was not installed.'
     }
-    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.3*') {
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.4*') {
         throw 'The installed executable is not the expected build.'
     }
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName PresentationFramework
+    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+    $coverage = $assembly.GetType('WallpaperSurface', $true).GetMethod('IsCovered', 'Static,NonPublic')
+    $main = [Drawing.Rectangle]::new(0, 0, 1920, 1040)
+    $second = [Drawing.Rectangle]::new(-1920, 0, 1920, 1080)
+    $left = [Drawing.Rectangle]::new(0, 0, 960, 1040)
+    $right = [Drawing.Rectangle]::new(960, 0, 960, 1040)
+    function Test-Coverage($Screen, [Drawing.Rectangle[]] $Windows) {
+        return $coverage.Invoke($null, [object[]] @($Screen, $Windows))
+    }
+    if ((Test-Coverage $main @($left)) -or !(Test-Coverage $main @($left, $right)) -or
+        (Test-Coverage $second @($left, $right)) -or !(Test-Coverage $second @($second))) {
+        throw 'Desktop coverage must preserve visible wallpaper and evaluate each display separately.'
+    }
+
     $shortcutTarget = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
     if ($shortcutTarget -ne $exe) { throw 'The Start menu shortcut points to the wrong file.' }
 

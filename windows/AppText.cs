@@ -18,9 +18,9 @@ internal static class AppText
             case "Stop": return japanese ? "停止" : "停止";
             case "Hide to tray": return japanese ? "通知領域に格納" : "隱藏至通知區域";
             case "Quit": return japanese ? "終了" : "結束";
-            case "Default video": return japanese ? "共通の動画" : "共用影片";
-            case "Default wallpaper": return japanese ? "既定の壁紙" : "預設桌布";
-            case "Display settings": return japanese ? "ディスプレイ別の設定" : "各顯示器設定";
+            case "Display {0}": return japanese ? "ディスプレイ {0}" : "顯示器 {0}";
+            case "Loading video": return japanese ? "動画を読み込み中" : "正在載入影片";
+            case "No video available on the connected displays": return japanese ? "接続中のディスプレイに再生できる動画がありません" : "已連接的顯示器沒有可播放的影片";
             case "Primary": return japanese ? "メイン" : "主要";
             case "No video selected": return japanese ? "動画未選択" : "尚未選取影片";
             case "Stopped": return japanese ? "停止中" : "已停止";
@@ -30,7 +30,6 @@ internal static class AppText
             case "Paused while the desktop is hidden": return japanese ? "デスクトップが隠れているため一時停止中" : "桌面隱藏時已暫停";
             case "Cannot play the video.": return japanese ? "動画を再生できません。" : "無法播放影片。";
             case "Clear": return japanese ? "解除" : "清除";
-            case "Use default": return japanese ? "共通に戻す" : "恢復共用設定";
             case "Choose…": return japanese ? "選択…" : "選擇⋯";
             case "Change…": return japanese ? "変更…" : "變更⋯";
             case "Resume wallpaper on launch": return japanese ? "起動時に前回の壁紙を再生" : "啟動時播放上次的桌布";

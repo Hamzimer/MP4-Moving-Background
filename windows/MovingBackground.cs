@@ -88,7 +88,7 @@ internal sealed class Wallpaper : IDisposable
     internal string Status { get { return Text(status); } }
     internal bool HasVideo
     {
-        get { return File.Exists(GetVideo(null)) || Forms.Screen.AllScreens.Any(screen => File.Exists(GetVideo(screen.DeviceName))); }
+        get { return Forms.Screen.AllScreens.Any(screen => File.Exists(GetVideo(screen.DeviceName))); }
     }
 
     private void BuildTrayMenu()
@@ -136,23 +136,17 @@ internal sealed class Wallpaper : IDisposable
 
     internal string GetVideo(string display)
     {
-        if (display == null) return defaultVideo;
-        return displayVideos.TryGetValue(display, out var path) ? path : null;
+        if (!displayVideos.TryGetValue(display, out var path)) return defaultVideo;
+        return string.IsNullOrEmpty(path) ? null : path;
     }
 
     internal void SetVideo(string display, string path)
     {
+        // An explicitly cleared display must not fall back to the legacy shared video.
         using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
         using (var monitors = key.CreateSubKey("Displays"))
-        {
-            var target = display == null ? key : monitors;
-            var name = display == null ? "Video" : display;
-            if (path == null) target.DeleteValue(name, false);
-            else target.SetValue(name, path);
-        }
-        if (display == null) defaultVideo = path;
-        else if (path == null) displayVideos.Remove(display);
-        else displayVideos[display] = path;
+            monitors.SetValue(display, path ?? string.Empty);
+        displayVideos[display] = path;
         Enabled = HasVideo && (path != null || Enabled);
         failedDisplays.Clear();
         Update();
@@ -189,9 +183,8 @@ internal sealed class Wallpaper : IDisposable
         }
 
         if (!timer.IsEnabled) timer.Start();
-        var fallback = GetVideo(null);
         var targets = Forms.Screen.AllScreens.Select(screen => new {
-            Screen = screen, Path = GetVideo(screen.DeviceName) ?? fallback
+            Screen = screen, Path = GetVideo(screen.DeviceName)
         }).Where(target => File.Exists(target.Path)).ToArray();
         foreach (var name in surfaces.Keys.ToArray())
         {
@@ -204,41 +197,53 @@ internal sealed class Wallpaper : IDisposable
             }
         }
 
-        bool desktopVisible = !locked && WallpaperSurface.IsDesktopForeground();
-        if (desktopVisible)
+        var visible = new HashSet<string>();
+        if (!locked && targets.Length != 0)
         {
-            var missing = targets.Where(target => !surfaces.ContainsKey(target.Screen.DeviceName) &&
-                !failedDisplays.Contains(target.Screen.DeviceName)).ToArray();
-            var parent = missing.Length == 0 ? IntPtr.Zero : WallpaperSurface.FindDesktop();
-            if (parent != IntPtr.Zero)
+            var windows = WallpaperSurface.GetCoveringWindows();
+            foreach (var target in targets)
+                if (!WallpaperSurface.IsCovered(target.Screen.WorkingArea, windows))
+                    visible.Add(target.Screen.DeviceName);
+        }
+
+        var missing = targets.Where(target => visible.Contains(target.Screen.DeviceName) &&
+            !surfaces.ContainsKey(target.Screen.DeviceName) && !failedDisplays.Contains(target.Screen.DeviceName)).ToArray();
+        IntPtr iconLayer = IntPtr.Zero;
+        var parent = missing.Length == 0 ? IntPtr.Zero : WallpaperSurface.FindDesktop(out iconLayer);
+        if (parent != IntPtr.Zero)
+        {
+            foreach (var target in missing)
             {
-                foreach (var target in missing)
+                var name = target.Screen.DeviceName;
+                try
                 {
-                    var name = target.Screen.DeviceName;
-                    try
-                    {
-                        surfaces.Add(name, new WallpaperSurface(parent, target.Screen.Bounds, target.Path, () => {
-                            failedDisplays.Add(name);
-                            if (surfaces.TryGetValue(name, out var failed))
-                            {
-                                failed.Dispose();
-                                surfaces.Remove(name);
-                            }
-                            Update();
-                        }));
-                    }
-                    catch (System.ComponentModel.Win32Exception)
-                    {
-                        // Explorer may have restarted between finding its window and creating the surface.
-                    }
+                    surfaces.Add(name, new WallpaperSurface(parent, iconLayer, target.Screen.Bounds, target.Path, () => {
+                        failedDisplays.Add(name);
+                        if (surfaces.TryGetValue(name, out var failed))
+                        {
+                            failed.Dispose();
+                            surfaces.Remove(name);
+                        }
+                        Update();
+                    }));
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // Explorer may have restarted between finding its window and creating the surface.
                 }
             }
         }
-        foreach (var surface in surfaces.Values) surface.SetPlaying(desktopVisible);
-        SetStatus(failedDisplays.Count > 0 ? "Cannot play the video." :
-            locked ? "Paused while Windows is locked" :
-            !desktopVisible ? "Paused while the desktop is hidden" :
-            surfaces.Count == 0 ? "Waiting for the desktop" : "Playing wallpaper");
+
+        foreach (var surface in surfaces)
+            surface.Value.SetPlaying(visible.Contains(surface.Key));
+
+        bool playing = surfaces.Any(surface => visible.Contains(surface.Key) && surface.Value.IsMediaReady);
+        SetStatus(locked ? "Paused while Windows is locked" :
+            targets.Length == 0 ? "No video available on the connected displays" :
+            visible.Count == 0 ? "Paused while the desktop is hidden" :
+            playing ? "Playing wallpaper" :
+            visible.All(failedDisplays.Contains) ? "Cannot play the video." :
+            surfaces.Keys.Any(visible.Contains) ? "Loading video" : "Waiting for the desktop");
     }
 
     private void SetStatus(string next)

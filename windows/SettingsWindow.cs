@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -77,12 +78,9 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(footer);
 
         var rows = new StackPanel();
-        rows.Children.Add(Heading(wallpaper.Text("Default video"), 16));
-        rows.Children.Add(VideoRow(null, wallpaper.Text("Default wallpaper")));
-        rows.Children.Add(Heading(wallpaper.Text("Display settings"), 16));
-        foreach (var screen in Forms.Screen.AllScreens)
+        foreach (var screen in Forms.Screen.AllScreens.OrderBy(screen => DisplayNumber(screen.DeviceName)))
         {
-            string name = screen.DeviceName.Replace(@"\\.\", "");
+            string name = string.Format(wallpaper.Text("Display {0}"), DisplayNumber(screen.DeviceName));
             string suffix = screen.Primary ? " · " + wallpaper.Text("Primary") : "";
             rows.Children.Add(VideoRow(screen.DeviceName, $"{name} · {screen.Bounds.Width} × {screen.Bounds.Height}{suffix}"));
         }
@@ -101,21 +99,26 @@ internal sealed class SettingsWindow : Window
     private FrameworkElement VideoRow(string display, string title)
     {
         var path = wallpaper.GetVideo(display);
-        var effective = path ?? wallpaper.GetVideo(null);
         var row = new DockPanel { Margin = new Thickness(0, 4, 0, 14) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         if (path != null)
-            buttons.Children.Add(ActionButton(wallpaper.Text(display == null ? "Clear" : "Use default"), () => wallpaper.SetVideo(display, null)));
+            buttons.Children.Add(ActionButton(wallpaper.Text("Clear"), () => wallpaper.SetVideo(display, null)));
         buttons.Children.Add(ActionButton(wallpaper.Text(path == null ? "Choose…" : "Change…"), () => ChooseVideo(display)));
         DockPanel.SetDock(buttons, Dock.Right);
         row.Children.Add(buttons);
         var text = new StackPanel { Margin = new Thickness(8, 4, 8, 4) };
         text.Children.Add(Heading(title, 13));
-        string summary = effective == null ? wallpaper.Text("No video selected") :
-            (display != null && path == null ? wallpaper.Text("Default wallpaper") + " · " : "") + Path.GetFileName(effective);
-        text.Children.Add(new TextBlock { Text = summary, ToolTip = effective, TextTrimming = TextTrimming.CharacterEllipsis });
+        string summary = path == null ? wallpaper.Text("No video selected") : Path.GetFileName(path);
+        text.Children.Add(new TextBlock { Text = summary, ToolTip = path, TextTrimming = TextTrimming.CharacterEllipsis });
         row.Children.Add(text);
         return row;
+    }
+
+    private static int DisplayNumber(string deviceName)
+    {
+        const string prefix = @"\\.\DISPLAY";
+        return deviceName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(deviceName.Substring(prefix.Length), out var number) ? number : 0;
     }
 
     private void ChooseVideo(string display)
