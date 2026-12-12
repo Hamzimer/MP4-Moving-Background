@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Threading.Tasks;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using Application = System.Windows.Application;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -16,8 +19,10 @@ internal sealed class Wallpaper : IDisposable
     private const string SettingsKey = @"Software\MovingBackground";
     private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
     private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-    private readonly Dictionary<string, WallpaperSurface> surfaces = new Dictionary<string, WallpaperSurface>();
-    private readonly HashSet<string> failedDisplays = new HashSet<string>();
+    private readonly Dictionary<string, PlaybackProcess> players = new Dictionary<string, PlaybackProcess>();
+    private readonly Dictionary<string, string> failures = new Dictionary<string, string>();
+    private HashSet<string> coveredDisplays = new HashSet<string>();
+    private Task<HashSet<string>> coverageScan;
     private readonly SettingsWindow window;
     private string defaultVideo;
     private readonly Dictionary<string, string> displayVideos = new Dictionary<string, string>();
@@ -29,8 +34,10 @@ internal sealed class Wallpaper : IDisposable
     internal bool Enabled { get; private set; }
 
     [STAThread]
-    private static void Main()
+    private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--playback")
+            return PlaybackProcess.RunWorker(args);
         using (var reopen = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MovingBackground.Settings"))
         using (var mutex = new Mutex(false, @"Local\MovingBackground.Wallpaper"))
         {
@@ -40,7 +47,7 @@ internal sealed class Wallpaper : IDisposable
             if (!first)
             {
                 reopen.Set();
-                return;
+                return 0;
             }
 
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -49,7 +56,7 @@ internal sealed class Wallpaper : IDisposable
                 var registration = ThreadPool.RegisterWaitForSingleObject(reopen, (state, timedOut) => {
                     app.Dispatcher.BeginInvoke(new Action(wallpaper.ShowSettings));
                 }, null, Timeout.Infinite, false);
-                try { app.Run(wallpaper.window); }
+                try { return app.Run(wallpaper.window); }
                 finally { registration.Unregister(null); }
             }
         }
@@ -88,7 +95,7 @@ internal sealed class Wallpaper : IDisposable
     internal string Status { get { return Text(status); } }
     internal bool HasVideo
     {
-        get { return Forms.Screen.AllScreens.Any(screen => File.Exists(GetVideo(screen.DeviceName))); }
+        get { return Forms.Screen.AllScreens.Any(screen => GetVideo(screen.DeviceName) != null); }
     }
 
     private void BuildTrayMenu()
@@ -129,8 +136,8 @@ internal sealed class Wallpaper : IDisposable
     internal void TogglePlayback()
     {
         Enabled = !Enabled && HasVideo;
-        failedDisplays.Clear();
-        if (!Enabled) CloseSurfaces();
+        failures.Clear();
+        if (!Enabled) ClosePlayers();
         Update();
     }
 
@@ -147,8 +154,9 @@ internal sealed class Wallpaper : IDisposable
         using (var monitors = key.CreateSubKey("Displays"))
             monitors.SetValue(display, path ?? string.Empty);
         displayVideos[display] = path;
+        if (players.ContainsKey(display)) RemovePlayer(display);
         Enabled = HasVideo && (path != null || Enabled);
-        failedDisplays.Clear();
+        failures.Remove(display);
         Update();
         window.Refresh();
     }
@@ -165,8 +173,10 @@ internal sealed class Wallpaper : IDisposable
     private void DisplaysChanged(object sender, EventArgs args)
     {
         Application.Current.Dispatcher.BeginInvoke(new Action(() => {
-            CloseSurfaces();
-            failedDisplays.Clear();
+            ClosePlayers();
+            coveredDisplays.Clear();
+            coverageScan = null;
+            failures.Clear();
             Update();
             window.Refresh();
         }));
@@ -174,76 +184,90 @@ internal sealed class Wallpaper : IDisposable
 
     private void Update()
     {
-        if (!Enabled)
+        if (!Enabled || locked)
         {
             timer.Stop();
-            CloseSurfaces();
-            SetStatus(HasVideo ? "Stopped" : "No video selected");
+            ClosePlayers();
+            SetStatus(locked && Enabled ? "Paused while Windows is locked" :
+                HasVideo ? "Stopped" : "No video selected");
             return;
         }
 
         if (!timer.IsEnabled) timer.Start();
         var targets = Forms.Screen.AllScreens.Select(screen => new {
             Screen = screen, Path = GetVideo(screen.DeviceName)
-        }).Where(target => File.Exists(target.Path)).ToArray();
-        foreach (var name in surfaces.Keys.ToArray())
+        }).Where(target => target.Path != null).ToArray();
+
+        foreach (var name in players.Keys.ToArray())
         {
-            var surface = surfaces[name];
-            if (!surface.IsAlive || !targets.Any(target => target.Screen.DeviceName == name &&
-                target.Path == surface.Path && target.Screen.Bounds == surface.Bounds))
+            var player = players[name];
+            if (!targets.Any(target => target.Screen.DeviceName == name &&
+                target.Path == player.Path && target.Screen.Bounds == player.Bounds))
             {
-                surface.Dispose();
-                surfaces.Remove(name);
+                RemovePlayer(name);
+                continue;
+            }
+            string result = player.Poll();
+            if (result == null) continue;
+            failures[name] = result;
+            RemovePlayer(name);
+        }
+
+        if (coverageScan != null && coverageScan.IsCompleted)
+        {
+            if (coverageScan.Status == TaskStatus.RanToCompletion)
+                coveredDisplays = coverageScan.Result;
+            else
+                _ = coverageScan.Exception;
+            coverageScan = null;
+        }
+        if (coverageScan == null && targets.Length != 0)
+        {
+            var areas = targets.ToDictionary(target => target.Screen.DeviceName, target => target.Screen.WorkingArea);
+            coverageScan = Task.Run(() => FindCoveredDisplays(areas));
+        }
+
+        bool playing = false;
+        foreach (var target in targets)
+        {
+            string name = target.Screen.DeviceName;
+            bool visible = !coveredDisplays.Contains(name);
+            if (players.TryGetValue(name, out var existing))
+            {
+                existing.SetPlaying(visible);
+                playing |= visible && existing.IsReady;
+            }
+            else if (visible && !failures.ContainsKey(name))
+            {
+                try { players.Add(name, new PlaybackProcess(target.Path, target.Screen.Bounds)); }
+                catch (System.ComponentModel.Win32Exception) { failures[name] = "Playback could not start."; }
             }
         }
 
-        var visible = new HashSet<string>();
-        if (!locked && targets.Length != 0)
-        {
-            var windows = WallpaperSurface.GetCoveringWindows();
-            foreach (var target in targets)
-                if (!WallpaperSurface.IsCovered(target.Screen.WorkingArea, windows))
-                    visible.Add(target.Screen.DeviceName);
-        }
-
-        var missing = targets.Where(target => visible.Contains(target.Screen.DeviceName) &&
-            !surfaces.ContainsKey(target.Screen.DeviceName) && !failedDisplays.Contains(target.Screen.DeviceName)).ToArray();
-        IntPtr iconLayer = IntPtr.Zero;
-        var parent = missing.Length == 0 ? IntPtr.Zero : WallpaperSurface.FindDesktop(out iconLayer);
-        if (parent != IntPtr.Zero)
-        {
-            foreach (var target in missing)
-            {
-                var name = target.Screen.DeviceName;
-                try
-                {
-                    surfaces.Add(name, new WallpaperSurface(parent, iconLayer, target.Screen.Bounds, target.Path, () => {
-                        failedDisplays.Add(name);
-                        if (surfaces.TryGetValue(name, out var failed))
-                        {
-                            failed.Dispose();
-                            surfaces.Remove(name);
-                        }
-                        Update();
-                    }));
-                }
-                catch (System.ComponentModel.Win32Exception)
-                {
-                    // Explorer may have restarted between finding its window and creating the surface.
-                }
-            }
-        }
-
-        foreach (var surface in surfaces)
-            surface.Value.SetPlaying(visible.Contains(surface.Key));
-
-        bool playing = surfaces.Any(surface => visible.Contains(surface.Key) && surface.Value.IsMediaReady);
-        SetStatus(locked ? "Paused while Windows is locked" :
+        var visibleDisplays = targets.Select(target => target.Screen.DeviceName)
+            .Where(name => !coveredDisplays.Contains(name)).ToArray();
+        SetStatus(playing ? "Playing wallpaper" :
             targets.Length == 0 ? "No video available on the connected displays" :
-            visible.Count == 0 ? "Paused while the desktop is hidden" :
-            playing ? "Playing wallpaper" :
-            visible.All(failedDisplays.Contains) ? "Cannot play the video." :
-            surfaces.Keys.Any(visible.Contains) ? "Loading video" : "Waiting for the desktop");
+            visibleDisplays.Length == 0 ? "Paused while the desktop is hidden" :
+            visibleDisplays.All(failures.ContainsKey) ? failures[visibleDisplays[0]] : "Loading video");
+    }
+
+    private static HashSet<string> FindCoveredDisplays(Dictionary<string, Rectangle> areas)
+    {
+        var windows = WallpaperSurface.GetCoveringWindows();
+        return new HashSet<string>(areas.Where(item => WallpaperSurface.IsCovered(item.Value, windows)).Select(item => item.Key));
+    }
+
+    internal void Retry(string display)
+    {
+        failures.Remove(display);
+        Enabled = HasVideo;
+        Update();
+    }
+
+    internal string VideoError(string display)
+    {
+        return failures.TryGetValue(display, out var error) ? Text(error) : null;
     }
 
     private void SetStatus(string next)
@@ -252,10 +276,16 @@ internal sealed class Wallpaper : IDisposable
         window.RefreshStatus();
     }
 
-    private void CloseSurfaces()
+    private void RemovePlayer(string name)
     {
-        foreach (var surface in surfaces.Values) surface.Dispose();
-        surfaces.Clear();
+        players[name].Dispose();
+        players.Remove(name);
+    }
+
+    private void ClosePlayers()
+    {
+        foreach (var player in players.Values) player.Dispose();
+        players.Clear();
     }
 
     public void Dispose()
@@ -263,7 +293,7 @@ internal sealed class Wallpaper : IDisposable
         SystemEvents.SessionSwitch -= SessionChanged;
         SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
         timer.Stop();
-        CloseSurfaces();
+        ClosePlayers();
         tray.Visible = false;
         var menu = tray.ContextMenuStrip;
         var icon = tray.Icon;

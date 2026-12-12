@@ -1,17 +1,11 @@
 ## English
 
-- Choose a video directly on each Windows display row. A legacy shared video is retained as the starting selection on displays without their own assignment.
-- Playback pauses per display when windows cover its work area. Opening the settings window no longer causes playback to pause by itself.
-- The Windows MSI is unsigned. The release also includes macOS v1.4.1.
+Windows playback now runs in separate processes, one for each active wallpaper. If a player stops responding, the settings window can report the problem and stop that player. Use **Retry** on the affected display. Display assignments and language preferences carry over from previous versions. The Windows MSI is unsigned. This release includes the existing macOS v1.4.1 build.
 
 ## 日本語
 
-- Windows版の設定を「ディスプレイ 1」などの行にまとめ、画面ごとに直接MP4を選べるようにしました。個別設定のない画面には旧版の共通動画を引き継ぎます。
-- 各画面の作業領域がウィンドウで覆われた場合、その画面の再生を一時停止します。設定画面を開いただけで一律停止する判定を修正しました。
-- Windows用MSIは未署名です。Mac用DMGはv1.4.1です。
+Windows版の動画再生を、設定画面とは別のプロセスに分離しました。動画処理が応答しなくなった場合は該当する再生処理を停止し、画面ごとにエラーと「再試行」を表示します。ディスプレイごとの動画設定と表示言語は旧版から引き継ぎます。Windows用MSIは未署名です。Mac用DMGは既存のv1.4.1です。
 
 ## 繁體中文
 
-- Windows 版可直接在各顯示器的列中選擇 MP4。尚未單獨設定的顯示器會沿用舊版的共用影片。
-- 視窗覆蓋某個顯示器的工作區時，該顯示器會暫停播放。單純開啟設定視窗時，不再一律暫停。
-- Windows MSI 尚未簽署。macOS 版沿用 v1.4.1。
+Windows 版的播放程序已與設定視窗分離，每個播放桌布的顯示器各有獨立程序。若播放無回應，程式會停止該播放程序，並在對應的顯示器列中顯示錯誤與「重試」。既有的桌布設定與介面語言會保留。Windows MSI 尚未簽署。macOS 版沿用 v1.4.1。

@@ -21,7 +21,7 @@ try {
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $shortcut)) {
         throw 'The application or its Start menu shortcut was not installed.'
     }
-    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.4*') {
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.5*') {
         throw 'The installed executable is not the expected build.'
     }
     Add-Type -AssemblyName System.Drawing
@@ -60,6 +60,28 @@ try {
     $app = Start-Process -FilePath $shortcutTarget -PassThru
     try {
         Wait-ForSettings $app $true
+        $channel = "Local\MovingBackground.Playback.Test.$([Guid]::NewGuid().ToString('N'))"
+        $play = [Threading.EventWaitHandle]::new($true, 'ManualReset', "$channel.Play")
+        $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$channel.Ready")
+        $heartbeat = [Threading.EventWaitHandle]::new($false, 'AutoReset', "$channel.Heartbeat")
+        try {
+            $missing = Join-Path $env:RUNNER_TEMP "missing-$([Guid]::NewGuid()).mp4"
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($missing))
+            $child = Start-Process -FilePath $exe -ArgumentList @(
+                '--playback', $channel, $app.Id, '0', '0', '1920', '1080', $encoded
+            ) -PassThru
+            if (!$child.WaitForExit(8000)) {
+                Stop-Process -Id $child.Id
+                throw 'Playback worker hung on an unavailable file.'
+            }
+            if ($child.ExitCode -ne 2 -or $ready.WaitOne(0)) {
+                throw 'Playback worker did not report the unavailable file independently.'
+            }
+        } finally {
+            $play.Dispose()
+            $ready.Dispose()
+            $heartbeat.Dispose()
+        }
         if (!$app.CloseMainWindow()) { throw 'The settings window could not be closed.' }
         Wait-ForSettings $app $false
 

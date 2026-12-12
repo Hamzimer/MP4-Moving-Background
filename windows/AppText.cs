@@ -29,6 +29,11 @@ internal static class AppText
             case "Paused while Windows is locked": return japanese ? "画面ロック中のため一時停止中" : "鎖定畫面時已暫停";
             case "Paused while the desktop is hidden": return japanese ? "デスクトップが隠れているため一時停止中" : "桌面隱藏時已暫停";
             case "Cannot play the video.": return japanese ? "動画を再生できません。" : "無法播放影片。";
+            case "Retry": return japanese ? "再試行" : "重試";
+            case "Playback timed out.": return japanese ? "再生が応答しないため停止しました。" : "播放無回應，已停止。";
+            case "Playback stopped unexpectedly.": return japanese ? "再生が予期せず停止しました。" : "播放意外停止。";
+            case "Cannot connect to the Windows desktop.": return japanese ? "Windowsのデスクトップに接続できません。" : "無法連接 Windows 桌面。";
+            case "Playback could not start.": return japanese ? "再生を開始できませんでした。" : "無法開始播放。";
             case "Clear": return japanese ? "解除" : "清除";
             case "Choose…": return japanese ? "選択…" : "選擇⋯";
             case "Change…": return japanese ? "変更…" : "變更⋯";

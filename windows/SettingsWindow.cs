@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -14,6 +15,8 @@ internal sealed class SettingsWindow : Window
     private readonly Wallpaper wallpaper;
     private TextBlock status;
     private Button play;
+    private readonly Dictionary<string, (TextBlock Error, Button Retry)> playbackFeedback =
+        new Dictionary<string, (TextBlock, Button)>();
 
     internal SettingsWindow(Wallpaper wallpaper)
     {
@@ -77,6 +80,7 @@ internal sealed class SettingsWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom);
         panel.Children.Add(footer);
 
+        playbackFeedback.Clear();
         var rows = new StackPanel();
         foreach (var screen in Forms.Screen.AllScreens.OrderBy(screen => DisplayNumber(screen.DeviceName)))
         {
@@ -94,6 +98,13 @@ internal sealed class SettingsWindow : Window
         status.Text = wallpaper.Status;
         play.Content = wallpaper.Text(wallpaper.Enabled ? "Stop" : "Play");
         play.IsEnabled = wallpaper.Enabled || wallpaper.HasVideo;
+        foreach (var item in playbackFeedback)
+        {
+            var error = wallpaper.VideoError(item.Key);
+            item.Value.Error.Text = error ?? string.Empty;
+            item.Value.Error.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
+            item.Value.Retry.Visibility = item.Value.Error.Visibility;
+        }
     }
 
     private FrameworkElement VideoRow(string display, string title)
@@ -103,6 +114,8 @@ internal sealed class SettingsWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         if (path != null)
             buttons.Children.Add(ActionButton(wallpaper.Text("Clear"), () => wallpaper.SetVideo(display, null)));
+        var retry = ActionButton(wallpaper.Text("Retry"), () => wallpaper.Retry(display));
+        buttons.Children.Add(retry);
         buttons.Children.Add(ActionButton(wallpaper.Text(path == null ? "Choose…" : "Change…"), () => ChooseVideo(display)));
         DockPanel.SetDock(buttons, Dock.Right);
         row.Children.Add(buttons);
@@ -110,6 +123,9 @@ internal sealed class SettingsWindow : Window
         text.Children.Add(Heading(title, 13));
         string summary = path == null ? wallpaper.Text("No video selected") : Path.GetFileName(path);
         text.Children.Add(new TextBlock { Text = summary, ToolTip = path, TextTrimming = TextTrimming.CharacterEllipsis });
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        text.Children.Add(error);
+        playbackFeedback.Add(display, (error, retry));
         row.Children.Add(text);
         return row;
     }
