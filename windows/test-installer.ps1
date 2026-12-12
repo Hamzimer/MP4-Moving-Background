@@ -27,13 +27,16 @@ try {
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName PresentationFramework
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
-    $coverage = $assembly.GetType('WallpaperSurface', $true).GetMethod('IsCovered', 'Static,NonPublic')
+    $coverage = $assembly.GetType('WallpaperSurface', $true).GetMethod('IsCovered', ([Reflection.BindingFlags]::Static -bor [Reflection.BindingFlags]::NonPublic))
     $main = [Drawing.Rectangle]::new(0, 0, 1920, 1040)
     $second = [Drawing.Rectangle]::new(-1920, 0, 1920, 1080)
     $left = [Drawing.Rectangle]::new(0, 0, 960, 1040)
     $right = [Drawing.Rectangle]::new(960, 0, 960, 1040)
     function Test-Coverage($Screen, [Drawing.Rectangle[]] $Windows) {
-        return $coverage.Invoke($null, [object[]] @($Screen, $Windows))
+        $arguments = [object[]]::new(2)
+        $arguments[0] = $Screen
+        $arguments[1] = $Windows
+        return $coverage.Invoke($null, $arguments)
     }
     if ((Test-Coverage $main @($left)) -or !(Test-Coverage $main @($left, $right)) -or
         (Test-Coverage $second @($left, $right)) -or !(Test-Coverage $second @($second))) {
