@@ -21,7 +21,7 @@ try {
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $shortcut)) {
         throw 'The application or its Start menu shortcut was not installed.'
     }
-    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.5*') {
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.6*') {
         throw 'The installed executable is not the expected build.'
     }
     Add-Type -AssemblyName System.Drawing
@@ -41,6 +41,26 @@ try {
     if ((Test-Coverage $main @($left)) -or !(Test-Coverage $main @($left, $right)) -or
         (Test-Coverage $second @($left, $right)) -or !(Test-Coverage $second @($second))) {
         throw 'Desktop coverage must preserve visible wallpaper and evaluate each display separately.'
+    }
+
+    Add-Type -AssemblyName System.Windows.Forms
+    $parentWindow = [Windows.Forms.Form]::new()
+    try {
+        $parentWindow.Show()
+        $surfaceType = $assembly.GetType('WallpaperSurface', $true)
+        $ctor = $surfaceType.GetConstructors(
+            ([Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::NonPublic))[0]
+        $nativeBounds = [Drawing.Rectangle]::new(10, 10, 120, 80)
+        $testFile = Join-Path $env:RUNNER_TEMP 'desktop-surface-smoke-test.mp4'
+        $surface = $ctor.Invoke([object[]] @($parentWindow.Handle, [IntPtr]::Zero, $nativeBounds, $testFile, [Action] {}))
+        try {
+            $alive = $surfaceType.GetProperty('IsAlive', ([Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::NonPublic))
+            if (!$alive.GetValue($surface)) { throw 'The native wallpaper host did not create a live child window.' }
+        } finally {
+            $surface.Dispose()
+        }
+    } finally {
+        $parentWindow.Dispose()
     }
 
     $shortcutTarget = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath

@@ -1,5 +1,8 @@
 using System;
 using System.Drawing;
+using System.ComponentModel;
+using System.Threading;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,6 +14,7 @@ internal sealed class WallpaperSurface : IDisposable
 {
     private readonly IntPtr parent;
     private readonly HwndSource host;
+    private readonly IntPtr container;
     private readonly MediaElement video;
     private bool playing;
     private bool disposed;
@@ -18,7 +22,7 @@ internal sealed class WallpaperSurface : IDisposable
     internal bool IsMediaReady { get; private set; }
     internal string Path { get; }
     internal Rectangle Bounds { get; }
-    internal bool IsAlive { get { return !host.IsDisposed && IsWindow(parent) && IsWindow(host.Handle); } }
+    internal bool IsAlive { get { return !host.IsDisposed && IsWindow(parent) && IsWindow(container) && IsWindow(host.Handle); } }
 
     internal WallpaperSurface(IntPtr parent, IntPtr iconLayer, Rectangle bounds, string path, Action onFailure)
     {
@@ -26,12 +30,39 @@ internal sealed class WallpaperSurface : IDisposable
         Path = path;
         Bounds = bounds;
         var corner = new PointNative { X = bounds.X, Y = bounds.Y };
-        ScreenToClient(parent, ref corner);
-        host = new HwndSource(new HwndSourceParameters(Wallpaper.Name + " Wallpaper") {
-            ParentWindow = parent, WindowStyle = 0x40000000, ExtendedWindowStyle = 0x08000020,
-            UsesPerPixelTransparency = iconLayer != IntPtr.Zero,
-            PositionX = corner.X, PositionY = corner.Y, Width = bounds.Width, Height = bounds.Height
-        });
+        if (!ScreenToClient(parent, ref corner)) throw new Win32Exception();
+
+        const uint childWindow = 0x40000000;
+        const uint noActivate = 0x08000000;
+        const uint layered = 0x00080000;
+        uint shellStyle = noActivate | (iconLayer == IntPtr.Zero ? 0u : layered);
+        IntPtr dpiContext = MatchParentDpi(parent);
+        try
+        {
+            container = CreateWindowEx(shellStyle, "STATIC", string.Empty, childWindow,
+                corner.X, corner.Y, bounds.Width, bounds.Height, parent, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (container == IntPtr.Zero) throw new Win32Exception();
+            if (iconLayer != IntPtr.Zero && !SetLayeredWindowAttributes(container, 0, 255, 2))
+                throw new Win32Exception();
+
+            host = new HwndSource(new HwndSourceParameters(Wallpaper.Name + " Wallpaper") {
+                ParentWindow = container, WindowStyle = unchecked((int)(childWindow | 0x10000000)),
+                ExtendedWindowStyle = (int)noActivate, PositionX = 0, PositionY = 0, Width = bounds.Width, Height = bounds.Height
+            });
+            const uint showWithoutActivation = 0x0040 | 0x0010 | 0x0002 | 0x0001;
+            if (!SetWindowPos(container, iconLayer, 0, 0, 0, 0, showWithoutActivation))
+                throw new Win32Exception();
+        }
+        catch
+        {
+            if (host != null) host.Dispose();
+            if (container != IntPtr.Zero) DestroyWindow(container);
+            throw;
+        }
+        finally
+        {
+            if (dpiContext != IntPtr.Zero) SetThreadDpiAwarenessContext(dpiContext);
+        }
 
         video = new MediaElement {
             LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close,
@@ -49,15 +80,16 @@ internal sealed class WallpaperSurface : IDisposable
         root.Children.Add(video);
         host.RootVisual = root;
 
-        // In raised-desktop mode, position our layered child below the shell icons.
-        // In classic mode it is already a child of the background WorkerW.
-        const uint showWithoutActivation = 0x0040 | 0x0010 | 0x0002 | 0x0001;
-        if (!SetWindowPos(host.Handle, iconLayer, 0, 0, 0, 0, showWithoutActivation))
+    }
+
+    private static IntPtr MatchParentDpi(IntPtr parent)
+    {
+        try
         {
-            var error = new System.ComponentModel.Win32Exception();
-            Dispose();
-            throw error;
+            var context = GetWindowDpiAwarenessContext(parent);
+            return context == IntPtr.Zero ? IntPtr.Zero : SetThreadDpiAwarenessContext(context);
         }
+        catch (EntryPointNotFoundException) { return IntPtr.Zero; }
     }
 
     internal void SetPlaying(bool shouldPlay)
@@ -72,7 +104,8 @@ internal sealed class WallpaperSurface : IDisposable
     {
         disposed = true;
         video.Close();
-        host.Dispose();
+        try { host.Dispose(); }
+        finally { DestroyWindow(container); }
     }
 
     internal static List<Rectangle> GetCoveringWindows()
@@ -128,28 +161,58 @@ internal sealed class WallpaperSurface : IDisposable
         return false;
     }
 
-    internal static IntPtr FindDesktop(out IntPtr iconLayer)
+    internal static WallpaperSurface Attach(Rectangle bounds, string path, Action onFailure)
     {
-        iconLayer = IntPtr.Zero;
         IntPtr progman = FindWindow("Progman", null);
-        if (progman == IntPtr.Zero) return IntPtr.Zero;
-        SendMessageTimeout(progman, 0x052C, new IntPtr(0xD), new IntPtr(1), 2, 500, out _);
+        if (progman == IntPtr.Zero) throw new DesktopConnectionException(3);
 
-        // Explorer uses a WorkerW child on recent versions and a sibling on older versions.
-        IntPtr child = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
-        if (child != IntPtr.Zero)
+        var elapsed = Stopwatch.StartNew();
+        var targets = FindDesktopTargets(progman);
+        // Ask Explorer to expose the wallpaper layer only when it is not already available.
+        if (targets.Count == 0)
         {
-            iconLayer = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
-            return iconLayer == IntPtr.Zero ? child : progman;
+            SendMessageTimeout(progman, 0x052C, new IntPtr(0xD), IntPtr.Zero, 2, 350, out _);
+            SendMessageTimeout(progman, 0x052C, new IntPtr(0xD), new IntPtr(1), 2, 350, out _);
+            while (targets.Count == 0 && elapsed.ElapsedMilliseconds < 2200 && IsWindow(progman))
+            {
+                targets = FindDesktopTargets(progman);
+                if (targets.Count == 0) Thread.Sleep(100);
+            }
         }
-        IntPtr worker = IntPtr.Zero;
+        if (targets.Count == 0) throw new DesktopConnectionException(4);
+
+        int error = 0;
+        foreach (var target in targets)
+        {
+            try { return new WallpaperSurface(target.Parent, target.Icons, bounds, path, onFailure); }
+            catch (Win32Exception exception) { error = exception.NativeErrorCode; }
+            catch (InvalidOperationException) { error = 0; }
+        }
+        throw new DesktopConnectionException(error > 0 && error < 65536 ? 10000 + error : 5);
+    }
+
+    private static List<(IntPtr Parent, IntPtr Icons)> FindDesktopTargets(IntPtr progman)
+    {
+        var targets = new List<(IntPtr, IntPtr)>();
+        var icons = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+        var child = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+        const int noRedirectionBitmap = 0x00200000;
+        bool raised = (GetWindowLong(progman, -20) & noRedirectionBitmap) != 0;
+        if (icons != IntPtr.Zero && (raised || child != IntPtr.Zero))
+            targets.Add((progman, icons));
+        if (child != IntPtr.Zero && FindWindowEx(child, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
+            targets.Add((child, IntPtr.Zero));
+
         EnumWindows((window, parameter) => {
             if (FindWindowEx(window, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
                 return true;
-            worker = FindWindowEx(IntPtr.Zero, window, "WorkerW", null);
-            return worker == IntPtr.Zero;
+            var worker = FindWindowEx(IntPtr.Zero, window, "WorkerW", null);
+            if (worker == IntPtr.Zero || FindWindowEx(worker, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                return true;
+            targets.Add((worker, IntPtr.Zero));
+            return false;
         }, IntPtr.Zero);
-        return worker;
+        return targets;
     }
 
     private struct PointNative { public int X, Y; }
@@ -159,6 +222,14 @@ internal sealed class WallpaperSurface : IDisposable
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumCallback callback, IntPtr parameter);
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowEx(uint style, string className, string title, uint windowStyle,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetLayeredWindowAttributes(IntPtr window, uint color, byte alpha, uint flags);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr window);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
@@ -166,6 +237,13 @@ internal sealed class WallpaperSurface : IDisposable
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int length);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int count);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
-    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref PointNative point);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool ScreenToClient(IntPtr window, ref PointNative point);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+}
+
+
+internal sealed class DesktopConnectionException : Exception
+{
+    internal int ExitCode { get; }
+    internal DesktopConnectionException(int exitCode) { ExitCode = exitCode; }
 }

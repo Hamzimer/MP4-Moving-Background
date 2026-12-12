@@ -21,6 +21,7 @@ internal sealed class PlaybackProcess : IDisposable
 
     internal string Path { get; }
     internal Rectangle Bounds { get; }
+    internal int DesktopErrorCode { get; private set; }
     internal bool IsReady { get { return ready.WaitOne(0); } }
 
     internal PlaybackProcess(string path, Rectangle bounds)
@@ -57,11 +58,18 @@ internal sealed class PlaybackProcess : IDisposable
     {
         if (process.HasExited)
         {
-            switch (process.ExitCode)
+            int exitCode = process.ExitCode;
+            switch (exitCode)
             {
                 case 2: return "Cannot play the video.";
-                case 3: return "Cannot connect to the Windows desktop.";
-                default: return "Playback stopped unexpectedly.";
+                case 3: return "Windows Explorer desktop was not found.";
+                case 4: return "Windows Explorer did not provide a wallpaper layer.";
+                case 5: return "Cannot create the wallpaper window.";
+                case 6: return "Windows Explorer disconnected the wallpaper.";
+                default:
+                    if (exitCode < 10001 || exitCode > 75535) return "Playback stopped unexpectedly.";
+                    DesktopErrorCode = exitCode - 10000;
+                    return "Cannot create the wallpaper window.";
             }
         }
         if (heartbeat.WaitOne(0)) activity.Restart();
@@ -117,18 +125,13 @@ internal sealed class PlaybackProcess : IDisposable
                     return 2;
 
                 var bounds = new Rectangle(Parse(args[3]), Parse(args[4]), Parse(args[5]), Parse(args[6]));
-                IntPtr iconLayer;
-                IntPtr parent = WallpaperSurface.FindDesktop(out iconLayer);
-                if (parent == IntPtr.Zero) return 3;
-
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                using (var surface = new WallpaperSurface(parent, iconLayer, bounds, path,
-                    () => app.Shutdown(2)))
+                using (var surface = WallpaperSurface.Attach(bounds, path, () => app.Shutdown(2)))
                 {
                     var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
                     timer.Tick += (sender, eventArgs) => {
                         if (owner.HasExited) app.Shutdown(1);
-                        else if (!surface.IsAlive) app.Shutdown(3);
+                        else if (!surface.IsAlive) app.Shutdown(6);
                         else
                         {
                             if (surface.IsMediaReady) ready.Set();
@@ -142,7 +145,7 @@ internal sealed class PlaybackProcess : IDisposable
                 }
             }
         }
-        catch (Win32Exception) { return 3; }
+        catch (DesktopConnectionException exception) { return exception.ExitCode; }
         catch (WaitHandleCannotBeOpenedException) { return 1; }
         catch (ArgumentException) { return 1; }
         catch (FormatException) { return 1; }

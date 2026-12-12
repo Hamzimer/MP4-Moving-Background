@@ -32,7 +32,10 @@ internal static class AppText
             case "Retry": return japanese ? "再試行" : "重試";
             case "Playback timed out.": return japanese ? "再生が応答しないため停止しました。" : "播放無回應，已停止。";
             case "Playback stopped unexpectedly.": return japanese ? "再生が予期せず停止しました。" : "播放意外停止。";
-            case "Cannot connect to the Windows desktop.": return japanese ? "Windowsのデスクトップに接続できません。" : "無法連接 Windows 桌面。";
+            case "Windows Explorer desktop was not found.": return japanese ? "エクスプローラーのデスクトップが見つかりません。" : "找不到檔案總管的桌面。";
+            case "Windows Explorer did not provide a wallpaper layer.": return japanese ? "エクスプローラーの壁紙用レイヤーが見つかりません。" : "找不到檔案總管的桌布圖層。";
+            case "Cannot create the wallpaper window.": return japanese ? "壁紙の描画ウィンドウを作成できません。" : "無法建立桌布播放視窗。";
+            case "Windows Explorer disconnected the wallpaper.": return japanese ? "エクスプローラーと壁紙の接続が切れました。" : "檔案總管已中斷桌布連線。";
             case "Playback could not start.": return japanese ? "再生を開始できませんでした。" : "無法開始播放。";
             case "Clear": return japanese ? "解除" : "清除";
             case "Choose…": return japanese ? "選択…" : "選擇⋯";

@@ -21,6 +21,7 @@ internal sealed class Wallpaper : IDisposable
     private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
     private readonly Dictionary<string, PlaybackProcess> players = new Dictionary<string, PlaybackProcess>();
     private readonly Dictionary<string, string> failures = new Dictionary<string, string>();
+    private readonly Dictionary<string, int> desktopErrorCodes = new Dictionary<string, int>();
     private HashSet<string> coveredDisplays = new HashSet<string>();
     private Task<HashSet<string>> coverageScan;
     private readonly SettingsWindow window;
@@ -137,6 +138,7 @@ internal sealed class Wallpaper : IDisposable
     {
         Enabled = !Enabled && HasVideo;
         failures.Clear();
+        desktopErrorCodes.Clear();
         if (!Enabled) ClosePlayers();
         Update();
     }
@@ -157,6 +159,7 @@ internal sealed class Wallpaper : IDisposable
         if (players.ContainsKey(display)) RemovePlayer(display);
         Enabled = HasVideo && (path != null || Enabled);
         failures.Remove(display);
+        desktopErrorCodes.Remove(display);
         Update();
         window.Refresh();
     }
@@ -177,6 +180,7 @@ internal sealed class Wallpaper : IDisposable
             coveredDisplays.Clear();
             coverageScan = null;
             failures.Clear();
+            desktopErrorCodes.Clear();
             Update();
             window.Refresh();
         }));
@@ -210,6 +214,7 @@ internal sealed class Wallpaper : IDisposable
             string result = player.Poll();
             if (result == null) continue;
             failures[name] = result;
+            if (player.DesktopErrorCode != 0) desktopErrorCodes[name] = player.DesktopErrorCode;
             RemovePlayer(name);
         }
 
@@ -261,13 +266,15 @@ internal sealed class Wallpaper : IDisposable
     internal void Retry(string display)
     {
         failures.Remove(display);
+        desktopErrorCodes.Remove(display);
         Enabled = HasVideo;
         Update();
     }
 
     internal string VideoError(string display)
     {
-        return failures.TryGetValue(display, out var error) ? Text(error) : null;
+        if (!failures.TryGetValue(display, out var error)) return null;
+        return desktopErrorCodes.TryGetValue(display, out var code) ? $"{Text(error)} (Win32 {code})" : Text(error);
     }
 
     private void SetStatus(string next)
