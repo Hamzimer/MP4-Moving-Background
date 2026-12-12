@@ -1,95 +1,162 @@
 using System;
-using Icon = System.Drawing.Icon;
-using Rectangle = System.Drawing.Rectangle;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
-using Media = System.Windows.Media;
+using Icon = System.Drawing.Icon;
 
 internal sealed class Wallpaper : IDisposable
 {
-    private const string Name = "Moving Background";
-    private const string Settings = @"Software\MovingBackground";
+    internal const string Name = "Moving Background";
+    private const string SettingsKey = @"Software\MovingBackground";
     private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
-    private readonly DispatcherTimer timer = new DispatcherTimer();
-    private readonly Forms.ToolStripMenuItem pause = new Forms.ToolStripMenuItem(T("Pause"));
-    private HwndSource host;
-    private IntPtr desktop;
-    private MediaElement video;
-    private string path;
-    private Rectangle bounds;
-    private bool paused, locked, playing;
+    private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly Dictionary<string, WallpaperSurface> surfaces = new Dictionary<string, WallpaperSurface>();
+    private readonly HashSet<string> failedDisplays = new HashSet<string>();
+    private readonly SettingsWindow window;
+    private string defaultVideo;
+    private readonly Dictionary<string, string> displayVideos = new Dictionary<string, string>();
+    private bool locked;
+    private string status = "No video selected";
 
-    private static readonly string Language = System.Globalization.CultureInfo.CurrentUICulture.Name;
-    private static string T(string english)
-    {
-        bool japanese = Language.StartsWith("ja", StringComparison.OrdinalIgnoreCase);
-        bool traditionalChinese = Language.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase) ||
-            Language == "zh-TW" || Language == "zh-HK" || Language == "zh-MO";
-        if (!japanese && !traditionalChinese) return english;
-        switch (english)
-        {
-            case "Pause": return japanese ? "一時停止" : "暫停";
-            case "Resume": return japanese ? "再開" : "繼續播放";
-            case "Moving Background is already open in the notification area.": return japanese ? "Moving Background は通知領域で既に起動しています。" : "Moving Background 已在通知區域執行。";
-            case "Choose MP4 video…": return japanese ? "MP4動画を選択…" : "選擇 MP4 影片⋯";
-            case "Clear wallpaper": return japanese ? "壁紙を解除" : "清除桌布";
-            case "Quit": return japanese ? "終了" : "結束";
-            case "Open the tray icon to choose an MP4 wallpaper.": return japanese ? "通知領域のアイコンから壁紙に使うMP4を選んでください。" : "請從通知區域的圖示選擇要當作桌布的 MP4。";
-            case "MP4 video (*.mp4)|*.mp4": return japanese ? "MP4動画 (*.mp4)|*.mp4" : "MP4 影片 (*.mp4)|*.mp4";
-            case "Cannot play the video.": return japanese ? "動画を再生できません。" : "無法播放影片。";
-            default: return english;
-        }
-    }
+    internal string Language { get; private set; }
+    internal bool ResumeAtLaunch { get; private set; }
+    internal bool Enabled { get; private set; }
 
     [STAThread]
     private static void Main()
     {
-        bool first;
-        using (var mutex = new Mutex(true, @"Local\MovingBackground.Wallpaper", out first))
+        using (var reopen = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MovingBackground.Settings"))
+        using (var mutex = new Mutex(false, @"Local\MovingBackground.Wallpaper"))
         {
+            bool first;
+            try { first = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { first = true; }
             if (!first)
             {
-                Forms.MessageBox.Show(T("Moving Background is already open in the notification area."), Name);
+                reopen.Set();
                 return;
             }
-            var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             using (var wallpaper = new Wallpaper())
-                application.Run();
+            {
+                var registration = ThreadPool.RegisterWaitForSingleObject(reopen, (state, timedOut) => {
+                    app.Dispatcher.BeginInvoke(new Action(wallpaper.ShowSettings));
+                }, null, Timeout.Infinite, false);
+                try { app.Run(wallpaper.window); }
+                finally { registration.Unregister(null); }
+            }
         }
     }
 
     private Wallpaper()
     {
-        tray.Icon = Icon.ExtractAssociatedIcon(Executable);
+        using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+        {
+            Language = key.GetValue("Language", "system") as string;
+            if (!SettingsWindow.Languages.Contains(Language)) Language = "system";
+            ResumeAtLaunch = Equals(key.GetValue("ResumeAtLaunch", 1), 1);
+            defaultVideo = key.GetValue("Video") as string;
+            using (var monitors = key.OpenSubKey("Displays"))
+            {
+                if (monitors != null)
+                    foreach (var name in monitors.GetValueNames())
+                        displayVideos[name] = monitors.GetValue(name) as string;
+            }
+        }
+        Enabled = ResumeAtLaunch && HasVideo;
+        window = new SettingsWindow(this);
+        tray.Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
         tray.Text = Name;
         tray.ContextMenuStrip = new Forms.ContextMenuStrip();
-        tray.ContextMenuStrip.Items.Add(T("Choose MP4 video…"), null, (sender, args) => Choose());
-        pause.Click += (sender, args) => {
-            paused = !paused;
-            pause.Text = paused ? T("Resume") : T("Pause");
-            Update();
-        };
-        tray.ContextMenuStrip.Items.Add(pause);
-        tray.ContextMenuStrip.Items.Add(T("Clear wallpaper"), null, (sender, args) => SetPath(null));
-        tray.ContextMenuStrip.Items.Add(T("Quit"), null, (sender, args) => Application.Current.Shutdown());
-        tray.DoubleClick += (sender, args) => Choose();
+        tray.ContextMenuStrip.Opening += (sender, args) => BuildTrayMenu();
+        tray.DoubleClick += (sender, args) => ShowSettings();
         tray.Visible = true;
-        using (var key = Registry.CurrentUser.OpenSubKey(Settings))
-            path = key == null ? null : key.GetValue("Video") as string;
-        if (!File.Exists(path)) path = null;
-        timer.Interval = TimeSpan.FromMilliseconds(600);
-        timer.Tick += (sender, args) => Update();
-        timer.Start();
         SystemEvents.SessionSwitch += SessionChanged;
-        if (path == null) tray.ShowBalloonTip(3500, Name, T("Open the tray icon to choose an MP4 wallpaper."), Forms.ToolTipIcon.Info);
+        SystemEvents.DisplaySettingsChanged += DisplaysChanged;
+        timer.Tick += (sender, args) => Update();
+        Update();
+    }
+
+    internal string Text(string key) { return AppText.Translate(Language, key); }
+    internal string Status { get { return Text(status); } }
+    internal bool HasVideo
+    {
+        get { return File.Exists(GetVideo(null)) || Forms.Screen.AllScreens.Any(screen => File.Exists(GetVideo(screen.DeviceName))); }
+    }
+
+    private void BuildTrayMenu()
+    {
+        var items = tray.ContextMenuStrip.Items;
+        while (items.Count > 0) items[0].Dispose();
+        items.Add(Text("Open Settings…"), null, (sender, args) => ShowSettings());
+        var toggle = items.Add(Text(Enabled ? "Stop" : "Play"), null, (sender, args) => TogglePlayback());
+        toggle.Enabled = HasVideo || Enabled;
+        items.Add(Text("Quit"), null, (sender, args) => {
+            window.PermitClose();
+            Application.Current.Shutdown();
+        });
+    }
+
+    private void ShowSettings()
+    {
+        if (!window.IsVisible) window.Show();
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        window.Activate();
+    }
+
+    internal void SetLanguage(string language)
+    {
+        Language = language;
+        using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+            key.SetValue("Language", language);
+        window.Refresh();
+    }
+
+    internal void SetResume(bool resume)
+    {
+        ResumeAtLaunch = resume;
+        using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+            key.SetValue("ResumeAtLaunch", resume ? 1 : 0);
+    }
+
+    internal void TogglePlayback()
+    {
+        Enabled = !Enabled && HasVideo;
+        failedDisplays.Clear();
+        if (!Enabled) CloseSurfaces();
+        Update();
+    }
+
+    internal string GetVideo(string display)
+    {
+        if (display == null) return defaultVideo;
+        return displayVideos.TryGetValue(display, out var path) ? path : null;
+    }
+
+    internal void SetVideo(string display, string path)
+    {
+        using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+        using (var monitors = key.CreateSubKey("Displays"))
+        {
+            var target = display == null ? key : monitors;
+            var name = display == null ? "Video" : display;
+            if (path == null) target.DeleteValue(name, false);
+            else target.SetValue(name, path);
+        }
+        if (display == null) defaultVideo = path;
+        else if (path == null) displayVideos.Remove(display);
+        else displayVideos[display] = path;
+        Enabled = HasVideo && (path != null || Enabled);
+        failedDisplays.Clear();
+        Update();
+        window.Refresh();
     }
 
     private void SessionChanged(object sender, SessionSwitchEventArgs args)
@@ -101,112 +168,97 @@ internal sealed class Wallpaper : IDisposable
         }));
     }
 
-    private void Choose()
+    private void DisplaysChanged(object sender, EventArgs args)
     {
-        var dialog = new OpenFileDialog { Filter = T("MP4 video (*.mp4)|*.mp4"), CheckFileExists = true };
-        if (dialog.ShowDialog() == true) SetPath(dialog.FileName);
-    }
-
-    private void SetPath(string selection)
-    {
-        path = selection;
-        using (var key = Registry.CurrentUser.CreateSubKey(Settings))
-        {
-            if (selection == null) key.DeleteValue("Video", false);
-            else key.SetValue("Video", selection);
-        }
-        CloseHost();
-        Update();
+        Application.Current.Dispatcher.BeginInvoke(new Action(() => {
+            CloseSurfaces();
+            failedDisplays.Clear();
+            Update();
+            window.Refresh();
+        }));
     }
 
     private void Update()
     {
-        if (path == null || locked)
+        if (!Enabled)
         {
-            if (playing && video != null) video.Pause();
-            playing = false;
+            timer.Stop();
+            CloseSurfaces();
+            SetStatus(HasVideo ? "Stopped" : "No video selected");
             return;
         }
 
-        Rectangle current = Forms.Screen.PrimaryScreen.Bounds;
-        if (host != null && (!IsWindow(desktop) || !IsWindow(host.Handle) || current != bounds))
-            CloseHost();
-        if (host == null && !CreateHost(current)) return;
+        if (!timer.IsEnabled) timer.Start();
+        var fallback = GetVideo(null);
+        var targets = Forms.Screen.AllScreens.Select(screen => new {
+            Screen = screen, Path = GetVideo(screen.DeviceName) ?? fallback
+        }).Where(target => File.Exists(target.Path)).ToArray();
+        foreach (var name in surfaces.Keys.ToArray())
+        {
+            var surface = surfaces[name];
+            if (!surface.IsAlive || !targets.Any(target => target.Screen.DeviceName == name &&
+                target.Path == surface.Path && target.Screen.Bounds == surface.Bounds))
+            {
+                surface.Dispose();
+                surfaces.Remove(name);
+            }
+        }
 
-        IntPtr foreground = GetForegroundWindow();
-        var className = new System.Text.StringBuilder(64);
-        GetClassName(foreground, className, className.Capacity);
-        string active = className.ToString();
-        bool shouldPlay = !paused && (foreground == IntPtr.Zero || active == "Progman" ||
-            active == "WorkerW" || active == "SHELLDLL_DefView");
-        if (shouldPlay == playing) return;
-        if (shouldPlay) video.Play();
-        else video.Pause();
-        playing = shouldPlay;
+        bool desktopVisible = !locked && WallpaperSurface.IsDesktopForeground();
+        if (desktopVisible)
+        {
+            var missing = targets.Where(target => !surfaces.ContainsKey(target.Screen.DeviceName) &&
+                !failedDisplays.Contains(target.Screen.DeviceName)).ToArray();
+            var parent = missing.Length == 0 ? IntPtr.Zero : WallpaperSurface.FindDesktop();
+            if (parent != IntPtr.Zero)
+            {
+                foreach (var target in missing)
+                {
+                    var name = target.Screen.DeviceName;
+                    try
+                    {
+                        surfaces.Add(name, new WallpaperSurface(parent, target.Screen.Bounds, target.Path, () => {
+                            failedDisplays.Add(name);
+                            if (surfaces.TryGetValue(name, out var failed))
+                            {
+                                failed.Dispose();
+                                surfaces.Remove(name);
+                            }
+                            Update();
+                        }));
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        // Explorer may have restarted between finding its window and creating the surface.
+                    }
+                }
+            }
+        }
+        foreach (var surface in surfaces.Values) surface.SetPlaying(desktopVisible);
+        SetStatus(failedDisplays.Count > 0 ? "Cannot play the video." :
+            locked ? "Paused while Windows is locked" :
+            !desktopVisible ? "Paused while the desktop is hidden" :
+            surfaces.Count == 0 ? "Waiting for the desktop" : "Playing wallpaper");
     }
 
-    private bool CreateHost(Rectangle screen)
+    private void SetStatus(string next)
     {
-        IntPtr progman = FindWindow("Progman", null);
-        if (progman == IntPtr.Zero) return false;
-        IntPtr ignored;
-        SendMessageTimeout(progman, 0x052C, new IntPtr(0xD), new IntPtr(1), 2, 500, out ignored);
-
-        IntPtr worker = IntPtr.Zero;
-        EnumWindows((window, parameter) => {
-            if (FindWindowEx(window, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
-                return true;
-            worker = FindWindowEx(IntPtr.Zero, window, "WorkerW", null);
-            return worker == IntPtr.Zero;
-        }, IntPtr.Zero);
-
-        // Recent Windows 11 builds put WorkerW beneath Progman alongside the icons.
-        IntPtr child = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
-        desktop = child != IntPtr.Zero ? child : worker;
-        if (desktop == IntPtr.Zero) return false;
-
-        var corner = new PointNative { X = screen.X, Y = screen.Y };
-        ScreenToClient(desktop, ref corner);
-        var options = new HwndSourceParameters(Name) {
-            ParentWindow = desktop, WindowStyle = 0x50000000, ExtendedWindowStyle = 0x08000020,
-            PositionX = corner.X, PositionY = corner.Y, Width = screen.Width, Height = screen.Height
-        };
-        host = new HwndSource(options);
-        host.CompositionTarget.BackgroundColor = Media.Colors.Black;
-        bounds = screen;
-        video = new MediaElement {
-            LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close,
-            IsMuted = true, Stretch = Media.Stretch.UniformToFill, Source = new Uri(path)
-        };
-        video.MediaEnded += (sender, args) => {
-            video.Position = TimeSpan.Zero;
-            if (playing) video.Play();
-        };
-        video.MediaFailed += (sender, args) => {
-            string message = T("Cannot play the video.");
-            SetPath(null);
-            tray.ShowBalloonTip(5000, Name, message, Forms.ToolTipIcon.Error);
-        };
-        var root = new Grid { ClipToBounds = true, IsHitTestVisible = false };
-        root.Children.Add(video);
-        host.RootVisual = root;
-        return true;
+        status = next;
+        window.RefreshStatus();
     }
 
-    private void CloseHost()
+    private void CloseSurfaces()
     {
-        playing = false;
-        if (video != null) video.Close();
-        if (host != null) host.Dispose();
-        video = null;
-        host = null;
+        foreach (var surface in surfaces.Values) surface.Dispose();
+        surfaces.Clear();
     }
 
     public void Dispose()
     {
         SystemEvents.SessionSwitch -= SessionChanged;
+        SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
         timer.Stop();
-        CloseHost();
+        CloseSurfaces();
         tray.Visible = false;
         var menu = tray.ContextMenuStrip;
         var icon = tray.Icon;
@@ -214,17 +266,4 @@ internal sealed class Wallpaper : IDisposable
         menu.Dispose();
         if (icon != null) icon.Dispose();
     }
-
-    private static string Executable { get { return Assembly.GetExecutingAssembly().Location; } }
-
-    private struct PointNative { public int X, Y; }
-    private delegate bool EnumCallback(IntPtr window, IntPtr parameter);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string text);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string text);
-    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumCallback callback, IntPtr parameter);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int count);
-    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
-    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref PointNative point);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
 }
