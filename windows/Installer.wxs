@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Moving Background" Manufacturer="Hamzimer" Version="1.4.6"
+  <Package Name="Moving Background" Manufacturer="Hamzimer" Version="1.4.7"
            UpgradeCode="B6A03B67-FAB2-42E3-91A7-199DC9806528" Scope="perUser" Language="1033">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Moving Background is already installed." />
     <MediaTemplate EmbedCab="yes" />

@@ -13,20 +13,38 @@ using Media = System.Windows.Media;
 internal sealed class WallpaperSurface : IDisposable
 {
     private readonly IntPtr parent;
+    private readonly IntPtr iconLayer;
     private readonly HwndSource host;
     private readonly IntPtr container;
     private readonly MediaElement video;
     private bool playing;
+    private TimeSpan lastPosition;
+    private readonly Stopwatch progress = new Stopwatch();
     private bool disposed;
 
     internal bool IsMediaReady { get; private set; }
     internal string Path { get; }
     internal Rectangle Bounds { get; }
-    internal bool IsAlive { get { return !host.IsDisposed && IsWindow(parent) && IsWindow(container) && IsWindow(host.Handle); } }
+    internal bool IsStalled
+    {
+        get
+        {
+            if (!playing || !IsMediaReady) return false;
+            var position = video.Position;
+            if (position != lastPosition)
+            {
+                lastPosition = position;
+                progress.Restart();
+            }
+            return progress.ElapsedMilliseconds >= 10000;
+        }
+    }
+    internal bool IsAlive { get { return !host.IsDisposed && IsWindow(parent) && IsWindowVisible(container) && IsWindow(host.Handle); } }
 
     internal WallpaperSurface(IntPtr parent, IntPtr iconLayer, Rectangle bounds, string path, Action onFailure)
     {
         this.parent = parent;
+        this.iconLayer = iconLayer;
         Path = path;
         Bounds = bounds;
         var corner = new PointNative { X = bounds.X, Y = bounds.Y };
@@ -70,8 +88,13 @@ internal sealed class WallpaperSurface : IDisposable
         };
         video.MediaOpened += (sender, args) => IsMediaReady = true;
         video.MediaEnded += (sender, args) => {
+            video.Stop();
             video.Position = TimeSpan.Zero;
-            if (playing) video.Play();
+            if (playing)
+            {
+                progress.Restart();
+                video.Play();
+            }
         };
         video.MediaFailed += (sender, args) => video.Dispatcher.BeginInvoke(new Action(() => {
             if (!disposed) onFailure();
@@ -92,11 +115,35 @@ internal sealed class WallpaperSurface : IDisposable
         catch (EntryPointNotFoundException) { return IntPtr.Zero; }
     }
 
+    internal bool EnsureDesktopPlacement()
+    {
+        if (!IsAlive) return false;
+        if (iconLayer == IntPtr.Zero) return true;
+        if (!IsWindow(iconLayer)) return false;
+
+        const uint nextSibling = 2;
+        var worker = FindWindowEx(parent, IntPtr.Zero, "WorkerW", null);
+        for (var sibling = GetWindow(iconLayer, nextSibling); sibling != IntPtr.Zero && sibling != worker;
+            sibling = GetWindow(sibling, nextSibling))
+            if (sibling == container) return true;
+
+        const uint moveInZOrder = 0x0010 | 0x0002 | 0x0001;
+        return SetWindowPos(container, iconLayer, 0, 0, 0, 0, moveInZOrder);
+    }
+
     internal void SetPlaying(bool shouldPlay)
     {
         if (playing == shouldPlay) return;
-        if (shouldPlay) video.Play();
-        else video.Pause();
+        if (shouldPlay)
+        {
+            progress.Restart();
+            video.Play();
+        }
+        else
+        {
+            progress.Reset();
+            video.Pause();
+        }
         playing = shouldPlay;
     }
 
@@ -230,6 +277,7 @@ internal sealed class WallpaperSurface : IDisposable
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);

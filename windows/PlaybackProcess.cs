@@ -16,15 +16,18 @@ internal sealed class PlaybackProcess : IDisposable
     private readonly EventWaitHandle ready;
     private readonly EventWaitHandle heartbeat;
     private readonly Process process;
+    private readonly Stopwatch life = Stopwatch.StartNew();
     private readonly Stopwatch activity = Stopwatch.StartNew();
     private readonly Stopwatch opening = new Stopwatch();
 
+    internal TimeSpan Age { get { return life.Elapsed; } }
     internal string Path { get; }
     internal Rectangle Bounds { get; }
+    internal bool CanRetry { get; private set; }
     internal int DesktopErrorCode { get; private set; }
     internal bool IsReady { get { return ready.WaitOne(0); } }
 
-    internal PlaybackProcess(string path, Rectangle bounds)
+    internal PlaybackProcess(string path, string playbackPath, Rectangle bounds)
     {
         Path = path;
         Bounds = bounds;
@@ -32,7 +35,7 @@ internal sealed class PlaybackProcess : IDisposable
         play = new EventWaitHandle(true, EventResetMode.ManualReset, channel + ".Play");
         ready = new EventWaitHandle(false, EventResetMode.ManualReset, channel + ".Ready");
         heartbeat = new EventWaitHandle(false, EventResetMode.AutoReset, channel + ".Heartbeat");
-        string encodedPath = Convert.ToBase64String(Encoding.UTF8.GetBytes(path));
+        string encodedPath = Convert.ToBase64String(Encoding.UTF8.GetBytes(playbackPath));
         using (var owner = Process.GetCurrentProcess())
         {
             string arguments = FormattableString.Invariant(
@@ -59,6 +62,7 @@ internal sealed class PlaybackProcess : IDisposable
         if (process.HasExited)
         {
             int exitCode = process.ExitCode;
+            CanRetry = exitCode != 2;
             switch (exitCode)
             {
                 case 2: return "Cannot play the video.";
@@ -66,6 +70,7 @@ internal sealed class PlaybackProcess : IDisposable
                 case 4: return "Windows Explorer did not provide a wallpaper layer.";
                 case 5: return "Cannot create the wallpaper window.";
                 case 6: return "Windows Explorer disconnected the wallpaper.";
+                case 7: return "Playback timed out.";
                 default:
                     if (exitCode < 10001 || exitCode > 75535) return "Playback stopped unexpectedly.";
                     DesktopErrorCode = exitCode - 10000;
@@ -74,8 +79,8 @@ internal sealed class PlaybackProcess : IDisposable
         }
         if (heartbeat.WaitOne(0)) activity.Restart();
         if (IsReady) opening.Reset();
-        return activity.ElapsedMilliseconds >= TimeoutMilliseconds || opening.ElapsedMilliseconds >= TimeoutMilliseconds
-            ? "Playback timed out." : null;
+        CanRetry = activity.ElapsedMilliseconds >= TimeoutMilliseconds || opening.ElapsedMilliseconds >= TimeoutMilliseconds;
+        return CanRetry ? "Playback timed out." : null;
     }
 
     internal void SetPlaying(bool enabled)
@@ -128,10 +133,11 @@ internal sealed class PlaybackProcess : IDisposable
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 using (var surface = WallpaperSurface.Attach(bounds, path, () => app.Shutdown(2)))
                 {
-                    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+                    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
                     timer.Tick += (sender, eventArgs) => {
                         if (owner.HasExited) app.Shutdown(1);
-                        else if (!surface.IsAlive) app.Shutdown(6);
+                        else if (!surface.EnsureDesktopPlacement()) app.Shutdown(6);
+                        else if (surface.IsStalled) app.Shutdown(7);
                         else
                         {
                             if (surface.IsMediaReady) ready.Set();

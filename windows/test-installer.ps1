@@ -21,7 +21,7 @@ try {
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $shortcut)) {
         throw 'The application or its Start menu shortcut was not installed.'
     }
-    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.6*') {
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '1.4.7*') {
         throw 'The installed executable is not the expected build.'
     }
     Add-Type -AssemblyName System.Drawing
@@ -67,6 +67,15 @@ try {
         }
     } finally {
         $parentWindow.Dispose()
+    }
+
+    $sizeMethod = $assembly.GetType('VideoCache', $true).GetMethod('PreviewSize',
+        ([Reflection.BindingFlags]::Static -bor [Reflection.BindingFlags]::NonPublic))
+    $landscape = $sizeMethod.Invoke($null, [object[]] @([uint32] 3840, [uint32] 2160))
+    $portrait = $sizeMethod.Invoke($null, [object[]] @([uint32] 1080, [uint32] 1920))
+    if ($landscape.Item1 -ne 640 -or $landscape.Item2 -ne 360 -or
+        $portrait.Item1 -ne 202 -or $portrait.Item2 -ne 360) {
+        throw 'Low-CPU dimensions must be even and preserve the source aspect ratio.'
     }
 
     $shortcutTarget = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath

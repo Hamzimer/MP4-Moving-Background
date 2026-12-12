@@ -76,7 +76,17 @@ internal sealed class SettingsWindow : Window
         };
         resume.Checked += (sender, args) => wallpaper.SetResume(true);
         resume.Unchecked += (sender, args) => wallpaper.SetResume(false);
-        footer.Children.Add(resume);
+        var lowCpu = new CheckBox {
+            Content = wallpaper.Text("Low CPU (360p / 12 fps)"), IsChecked = wallpaper.LowCpu,
+            Margin = new Thickness(0, 5, 0, 0),
+            ToolTip = wallpaper.Text("The first conversion may briefly increase CPU usage.")
+        };
+        lowCpu.Checked += (sender, args) => wallpaper.SetLowCpu(true);
+        lowCpu.Unchecked += (sender, args) => wallpaper.SetLowCpu(false);
+        var options = new StackPanel();
+        options.Children.Add(resume);
+        options.Children.Add(lowCpu);
+        footer.Children.Add(options);
         DockPanel.SetDock(footer, Dock.Bottom);
         panel.Children.Add(footer);
 

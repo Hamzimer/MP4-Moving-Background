@@ -18,8 +18,12 @@ internal sealed class Wallpaper : IDisposable
     internal const string Name = "Moving Background";
     private const string SettingsKey = @"Software\MovingBackground";
     private readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
-    private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
     private readonly Dictionary<string, PlaybackProcess> players = new Dictionary<string, PlaybackProcess>();
+    private readonly Dictionary<string, (int Attempts, DateTime Due)> retries =
+        new Dictionary<string, (int, DateTime)>();
+    private readonly Dictionary<string, Task<string>> preparedVideos = new Dictionary<string, Task<string>>();
+    private CancellationTokenSource preparation = new CancellationTokenSource();
     private readonly Dictionary<string, string> failures = new Dictionary<string, string>();
     private readonly Dictionary<string, int> desktopErrorCodes = new Dictionary<string, int>();
     private HashSet<string> coveredDisplays = new HashSet<string>();
@@ -31,6 +35,7 @@ internal sealed class Wallpaper : IDisposable
     private string status = "No video selected";
 
     internal string Language { get; private set; }
+    internal bool LowCpu { get; private set; }
     internal bool ResumeAtLaunch { get; private set; }
     internal bool Enabled { get; private set; }
 
@@ -69,6 +74,7 @@ internal sealed class Wallpaper : IDisposable
         {
             Language = key.GetValue("Language", "system") as string;
             if (!SettingsWindow.Languages.Contains(Language)) Language = "system";
+            LowCpu = Equals(key.GetValue("LowCpu", 1), 1);
             ResumeAtLaunch = Equals(key.GetValue("ResumeAtLaunch", 1), 1);
             defaultVideo = key.GetValue("Video") as string;
             using (var monitors = key.OpenSubKey("Displays"))
@@ -134,12 +140,34 @@ internal sealed class Wallpaper : IDisposable
             key.SetValue("ResumeAtLaunch", resume ? 1 : 0);
     }
 
+    internal void SetLowCpu(bool enabled)
+    {
+        LowCpu = enabled;
+        using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+            key.SetValue("LowCpu", enabled ? 1 : 0);
+        ClosePlayers();
+        CancelPreparation();
+        failures.Clear();
+        desktopErrorCodes.Clear();
+        retries.Clear();
+        Update();
+    }
+
+    private void CancelPreparation()
+    {
+        if (preparedVideos.Count == 0) return;
+        preparedVideos.Clear();
+        preparation.Cancel();
+        preparation.Dispose();
+        preparation = new CancellationTokenSource();
+    }
+
     internal void TogglePlayback()
     {
         Enabled = !Enabled && HasVideo;
         failures.Clear();
         desktopErrorCodes.Clear();
-        if (!Enabled) ClosePlayers();
+        retries.Clear();
         Update();
     }
 
@@ -160,6 +188,7 @@ internal sealed class Wallpaper : IDisposable
         Enabled = HasVideo && (path != null || Enabled);
         failures.Remove(display);
         desktopErrorCodes.Remove(display);
+        retries.Remove(display);
         Update();
         window.Refresh();
     }
@@ -181,6 +210,7 @@ internal sealed class Wallpaper : IDisposable
             coverageScan = null;
             failures.Clear();
             desktopErrorCodes.Clear();
+            retries.Clear();
             Update();
             window.Refresh();
         }));
@@ -192,6 +222,7 @@ internal sealed class Wallpaper : IDisposable
         {
             timer.Stop();
             ClosePlayers();
+            CancelPreparation();
             SetStatus(locked && Enabled ? "Paused while Windows is locked" :
                 HasVideo ? "Stopped" : "No video selected");
             return;
@@ -212,9 +243,29 @@ internal sealed class Wallpaper : IDisposable
                 continue;
             }
             string result = player.Poll();
-            if (result == null) continue;
-            failures[name] = result;
-            if (player.DesktopErrorCode != 0) desktopErrorCodes[name] = player.DesktopErrorCode;
+            if (result == null)
+            {
+                if (player.IsReady && player.Age >= TimeSpan.FromMinutes(1)) retries.Remove(name);
+                continue;
+            }
+            if (!player.CanRetry && preparedVideos.TryGetValue(player.Path, out var cached) &&
+                cached.Status == TaskStatus.RanToCompletion && cached.Result != player.Path)
+            {
+                // Fall back once if Windows cannot play the optimized copy.
+                preparedVideos[player.Path] = Task.FromResult(player.Path);
+                retries[name] = (0, DateTime.UtcNow.AddSeconds(1));
+            }
+            else
+            {
+                retries.TryGetValue(name, out var retry);
+                if (player.CanRetry && retry.Attempts < 4)
+                    retries[name] = (retry.Attempts + 1, DateTime.UtcNow.AddSeconds(2 << retry.Attempts));
+                else
+                {
+                    failures[name] = result;
+                    if (player.DesktopErrorCode != 0) desktopErrorCodes[name] = player.DesktopErrorCode;
+                }
+            }
             RemovePlayer(name);
         }
 
@@ -233,6 +284,8 @@ internal sealed class Wallpaper : IDisposable
         }
 
         bool playing = false;
+        bool preparing = false;
+        bool recovering = false;
         foreach (var target in targets)
         {
             string name = target.Screen.DeviceName;
@@ -244,7 +297,28 @@ internal sealed class Wallpaper : IDisposable
             }
             else if (visible && !failures.ContainsKey(name))
             {
-                try { players.Add(name, new PlaybackProcess(target.Path, target.Screen.Bounds)); }
+                if (retries.TryGetValue(name, out var retry) && DateTime.UtcNow < retry.Due)
+                {
+                    recovering = true;
+                    continue;
+                }
+                string playbackPath = target.Path;
+                if (LowCpu)
+                {
+                    if (!preparedVideos.TryGetValue(target.Path, out var pending))
+                    {
+                        pending = VideoCache.Prepare(target.Path, preparation.Token);
+                        preparedVideos.Add(target.Path, pending);
+                    }
+                    if (!pending.IsCompleted)
+                    {
+                        preparing = true;
+                        continue;
+                    }
+                    if (pending.Status == TaskStatus.RanToCompletion) playbackPath = pending.Result;
+                    else _ = pending.Exception;
+                }
+                try { players.Add(name, new PlaybackProcess(target.Path, playbackPath, target.Screen.Bounds)); }
                 catch (System.ComponentModel.Win32Exception) { failures[name] = "Playback could not start."; }
             }
         }
@@ -254,7 +328,9 @@ internal sealed class Wallpaper : IDisposable
         SetStatus(playing ? "Playing wallpaper" :
             targets.Length == 0 ? "No video available on the connected displays" :
             visibleDisplays.Length == 0 ? "Paused while the desktop is hidden" :
-            visibleDisplays.All(failures.ContainsKey) ? failures[visibleDisplays[0]] : "Loading video");
+            visibleDisplays.All(failures.ContainsKey) ? failures[visibleDisplays[0]] :
+            preparing ? "Preparing low-CPU video" :
+            recovering ? "Restoring wallpaper" : "Loading video");
     }
 
     private static HashSet<string> FindCoveredDisplays(Dictionary<string, Rectangle> areas)
@@ -267,6 +343,7 @@ internal sealed class Wallpaper : IDisposable
     {
         failures.Remove(display);
         desktopErrorCodes.Remove(display);
+        retries.Remove(display);
         Enabled = HasVideo;
         Update();
     }
@@ -301,6 +378,8 @@ internal sealed class Wallpaper : IDisposable
         SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
         timer.Stop();
         ClosePlayers();
+        preparation.Cancel();
+        preparation.Dispose();
         tray.Visible = false;
         var menu = tray.ContextMenuStrip;
         var icon = tray.Icon;

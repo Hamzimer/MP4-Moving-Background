@@ -37,6 +37,10 @@ internal static class AppText
             case "Cannot create the wallpaper window.": return japanese ? "壁紙の描画ウィンドウを作成できません。" : "無法建立桌布播放視窗。";
             case "Windows Explorer disconnected the wallpaper.": return japanese ? "エクスプローラーと壁紙の接続が切れました。" : "檔案總管已中斷桌布連線。";
             case "Playback could not start.": return japanese ? "再生を開始できませんでした。" : "無法開始播放。";
+            case "Low CPU (360p / 12 fps)": return japanese ? "低CPUモード（360p / 12 fps）" : "低 CPU 模式（360p / 12 fps）";
+            case "The first conversion may briefly increase CPU usage.": return japanese ? "初回の変換中は一時的にCPU使用率が上がります。" : "首次轉檔時，CPU 使用率可能暫時上升。";
+            case "Preparing low-CPU video": return japanese ? "低負荷用の動画を準備中" : "正在準備低負載影片";
+            case "Restoring wallpaper": return japanese ? "壁紙を復旧中" : "正在恢復桌布";
             case "Clear": return japanese ? "解除" : "清除";
             case "Choose…": return japanese ? "選択…" : "選擇⋯";
             case "Change…": return japanese ? "変更…" : "變更⋯";
