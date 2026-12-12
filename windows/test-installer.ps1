@@ -52,7 +52,13 @@ try {
             ([Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::NonPublic))[0]
         $nativeBounds = [Drawing.Rectangle]::new(10, 10, 120, 80)
         $testFile = Join-Path $env:RUNNER_TEMP 'desktop-surface-smoke-test.mp4'
-        $surface = $ctor.Invoke([object[]] @($parentWindow.Handle, [IntPtr]::Zero, $nativeBounds, $testFile, [Action] {}))
+        $arguments = [object[]]::new(5)
+        $arguments[0] = $parentWindow.Handle
+        $arguments[1] = [IntPtr]::Zero
+        $arguments[2] = $nativeBounds
+        $arguments[3] = $testFile.PSObject.BaseObject
+        $arguments[4] = [Action] {}
+        $surface = $ctor.Invoke($arguments)
         try {
             $alive = $surfaceType.GetProperty('IsAlive', ([Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::NonPublic))
             if (!$alive.GetValue($surface)) { throw 'The native wallpaper host did not create a live child window.' }
